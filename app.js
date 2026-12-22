@@ -16,7 +16,12 @@ async function loadCases(){cases=await api('cases');const now=new Date(),today=[
 }
 async function loadActions(){$('actions').replaceChildren();if(!$('actionCase').value)return;for(const a of await api('actions',{id:$('actionCase').value}))record($('actions'),a.day,[a.note])}
 $('actionCase').onchange=()=>loadActions().catch(e=>msg(e.message,true));
-bind('caseForm',async f=>{await api('save',form(f));f.reset();await loadCases();msg('Expediente guardado.')});
+$('caseForm').addEventListener('reset',()=>{$('caseForm').elements.namedItem('id').value=''});
+$('clearIndex').onclick=async()=>{
+ if(!confirm('¿Vaciar todo el índice local y sus asociaciones? Se conservan los expedientes y los archivos originales.'))return;
+ try{await api('clear-index');$('files').replaceChildren();msg('Índice vaciado.')}catch(e){msg(e.message,true)}
+};
+bind('caseForm',async f=>{const saved=await api('save',form(f));f.reset();await loadCases();$('actionCase').value=saved.id;await loadActions();msg('Expediente guardado.')});
 bind('actionForm',async f=>{await api('action',form(f));f.elements.note.value='';await loadActions();msg('Actuación registrada.')});
 async function search(){const rows=await api('search',form($('searchForm')));$('files').replaceChildren();for(const f of rows)record($('files'),f.name,[f.path,Math.round(f.size/1024)+' KB'+(f.copies>1?' · '+f.copies+' copias idénticas':''),f.preview||'Sin texto indexado']);if(!rows.length)$('files').append(make('p','Sin coincidencias.','muted'));return rows.length}
 bind('indexForm',async f=>{const r=await api('index',form(f));await search();msg(r.indexed+' archivos indexados · '+r.skipped+' omitidos'+(r.truncated?' · Límite de 600 archivos alcanzado.':''))});
@@ -24,5 +29,7 @@ bind('searchForm',async()=>msg((await search())+' resultados (máximo 300).'));
 $('close').onclick=async()=>{if(!confirm('¿Cerrar el motor de Nexus?'))return;try{await api('close');msg('Motor cerrado. Puedes cerrar esta pestaña.')}catch(e){msg(e.message,true)}};
 
 function download(b,name){const u=URL.createObjectURL(new Blob([b]));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),30000)}
-for(const [id,action] of [['backup','backup'],['exportCases','export']])$(id).onclick=async()=>{try{if(action==='backup'&&!confirm('La copia NO está cifrada. ¿Continuar?'))return;const r=await api(action);download(Uint8Array.from(atob(r.data),c=>c.charCodeAt(0)),r.file);msg('Copia descargada.')}catch(e){msg(e.message,true)}};
+for(const [id,action] of [['backup','backup'],['exportCases','export']])$(id).onclick=async()=>{try{if(action==='backup'&&!confirm('La copia NO está cifrada. ¿Continuar?'))return;const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Nexus-Token':token,Accept:'application/octet-stream'},body:'{}'});
+if(!r.ok)throw Error((await r.json()).error);
+download(await r.blob(),action==='backup'?'Nexus-Legal-Backup.sqlite3':'Nexus-Legal-Expedientes.csv');msg('Descarga preparada.')}catch(e){msg(e.message,true)}};
 loadCases().catch(e=>msg(e.message,true));

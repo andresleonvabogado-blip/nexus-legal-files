@@ -2,8 +2,9 @@ import argparse, base64, json, os, secrets, subprocess, sys, threading, webbrows
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-import core
 HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE))
+import core
 class Server(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self,addr,db_path):
@@ -32,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=15*1024*1024:raise ValueError('Solicitud demasiado grande')
             d=json.loads(self.rfile.read(n));p=urlsplit(self.path).path
-            if p not in ('/api/cases', '/api/save', '/api/action', '/api/actions', '/api/index', '/api/search', '/api/backup', '/api/export', '/api/close'):return self.send(404,{'error':'Ruta inexistente'})
+            if p not in ('/api/cases', '/api/save', '/api/action', '/api/actions', '/api/index', '/api/search', '/api/backup', '/api/clear-index', '/api/export', '/api/close'):return self.send(404,{'error':'Ruta inexistente'})
             if p=='/api/close':
                 self.send(200,{'ok':True});threading.Thread(target=self.server.shutdown,daemon=True).start();return
             c=core.db(self.server.db_path)
@@ -46,14 +47,41 @@ class Handler(BaseHTTPRequestHandler):
                     if not self.server.lock.acquire(blocking=False):raise ValueError('Otra operación está en curso.')
                     try:out=core.index_folder(c,d['folder'],int(d['case_id']) if d.get('case_id') else None)
                     finally:self.server.lock.release()
-                elif p=='/api/backup':
-                    # Consistent backup via SQLite online backup into temporary memory database.
-                    import sqlite3
-                    backup=sqlite3.connect(':memory:')
-                    try:c.backup(backup);data=backup.serialize()
-                    finally:backup.close()
-                    out={'data':base64.b64encode(data).decode(),'file':'Nexus-Legal-Backup.sqlite3'}
-                elif p=='/api/export':out={'data':base64.b64encode(core.export_cases(c)).decode(),'file':'Nexus-Legal-Expedientes.csv'}
+                elif p=='/api/clear-index':
+                    if not self.server.lock.acquire(blocking=False):raise ValueError('Hay una operación en curso.')
+                    try:
+                        c.execute('PRAGMA secure_delete=ON')
+                        c.execute('DELETE FROM files')
+                        c.commit()
+                        out={'ok':True}
+                    finally:self.server.lock.release()
+                elif p in ('/api/backup','/api/export'):
+                    binary=self.headers.get('Accept')=='application/octet-stream'
+                    if p=='/api/export':
+                        data=core.export_cases(c)
+                        if binary:return self.send(200,data,'text/csv; charset=utf-8')
+                        name='Nexus-Legal-Expedientes.csv'
+                    else:
+                        import tempfile,sqlite3,shutil
+                        with tempfile.TemporaryDirectory() as folder:
+                            path=Path(folder)/'copy.sqlite3'
+                            backup=sqlite3.connect(path)
+                            try:c.backup(backup)
+                            finally:backup.close()
+                            if binary:
+                                with path.open('rb') as src:
+                                    self.send_response(200)
+                                    self.send_header('Content-Type','application/octet-stream')
+                                    self.send_header('Content-Length',str(path.stat().st_size))
+                                    self.send_header('Cache-Control','no-store')
+                                    self.send_header('X-Content-Type-Options','nosniff')
+                                    self.end_headers()
+                                    shutil.copyfileobj(src,self.wfile,256*1024)
+                                    return
+                            if path.stat().st_size>16*1024*1024:raise ValueError('Usa la descarga binaria para copias grandes.')
+                            data=path.read_bytes()
+                            name='Nexus-Legal-Backup.sqlite3'
+                    out={'data':base64.b64encode(data).decode(),'file':name}
                 elif p=='/api/search':out=core.file_search(c,d.get('q',''),int(d['case_id']) if d.get('case_id') else None)
                 else:return self.send(404,{'error':'Ruta inexistente'})
                 self.send(200,out)

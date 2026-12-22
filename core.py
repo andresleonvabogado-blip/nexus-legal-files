@@ -13,12 +13,19 @@ def db(path):
     CREATE TABLE IF NOT EXISTS cases(id INTEGER PRIMARY KEY, title TEXT NOT NULL, client TEXT NOT NULL, radicado TEXT, court TEXT, status TEXT, notes TEXT, due TEXT);
     CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY, case_id INTEGER REFERENCES cases(id), day TEXT, note TEXT);
     CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, name TEXT, size INTEGER, modified REAL, digest TEXT, content TEXT, case_id INTEGER REFERENCES cases(id));
+    CREATE INDEX IF NOT EXISTS file_digest ON files(digest);
+    CREATE INDEX IF NOT EXISTS timeline ON actions(case_id,day,id);
     """)
     return c
 def valid_date(s):
     return date.fromisoformat(s).isoformat() if s else ""
+def checked(value,limit):
+    text=str(value).strip()
+    if len(text)>limit:raise ValueError(f'El campo excede el límite de {limit} caracteres. No se guardaron cambios.')
+    return text
+
 def case_save(c,d):
-    vals=[str(d.get(k,"")).strip()[:limit] for k,limit in [('title',200),('client',200),('radicado',100),('court',200),('status',50),('notes',8000)]]
+    vals=[checked(d.get(k,""),limit) for k,limit in [('title',200),('client',200),('radicado',100),('court',200),('status',50),('notes',8000)]]
     if not vals[0] or not vals[1]: raise ValueError("Escribe asunto y cliente.")
     if vals[4] not in ['Activo','En espera','Cerrado']:raise ValueError("Estado inválido")
     vals.append(valid_date(d.get('due','')))
@@ -28,7 +35,7 @@ def case_save(c,d):
     else:cid=c.execute('INSERT INTO cases(title,client,radicado,court,status,notes,due) VALUES(?,?,?,?,?,?,?)',vals).lastrowid
     c.commit();return cid
 def action_add(c,d):
-    note=str(d.get('note','')).strip()[:8000]
+    note=checked(d.get('note',''),8000)
     if not note:raise ValueError("Escribe la actuación.")
     day=valid_date(d.get('day','')) or date.today().isoformat()
     c.execute('INSERT INTO actions(case_id,day,note) VALUES(?,?,?)',(int(d['case_id']),day,note));c.commit()
@@ -56,13 +63,13 @@ def index_folder(c,folder,case_id=None,limit=600):
     if not root.is_absolute() or not root.is_dir():raise ValueError("Indica ruta absoluta de una carpeta existente.")
     root=root.resolve(); indexed=skipped=0; truncated=False
     for base,dirs,files in os.walk(root,followlinks=False):
-        dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(base)/d).is_symlink()]
+        dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(base)/d).is_symlink() and not getattr(Path(base)/d,'is_junction',lambda:False)()]
         for f in files:
             p=Path(base)/f
             if p.suffix.lower() not in ('.pdf','.docx','.txt','.csv','.md','.xlsx','.jpg','.jpeg','.png','.tiff','.webp'):continue
             if indexed+skipped>=limit:truncated=True;break
             try:
-                if p.is_symlink() or not p.resolve().is_relative_to(root):continue
+                if not p.is_file() or p.is_symlink() or not p.resolve().is_relative_to(root):continue
                 st=p.stat()
                 prev=c.execute('SELECT size,modified,digest,content,case_id FROM files WHERE path=?',(str(p),)).fetchone()
                 if prev and prev['size']==st.st_size and prev['modified']==st.st_mtime:
